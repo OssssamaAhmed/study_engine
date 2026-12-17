@@ -186,11 +186,9 @@ class PhaseController extends Controller
         } catch (AuditReportRejected $e) {
             return redirect("/phases/{$phase}")->withInput()->with('error', $e->getMessage());
         } catch (\RuntimeException $e) {
-            // e.g. the free model's reply was not readable JSON — keep the learner's text and let them retry
-            report($e);
-
-            return redirect("/phases/{$phase}")->withInput()
-                ->with('error', 'The AI could not grade this submission just now (its reply was unreadable — free models do that). Your text is still in the box: click Submit again.');
+            // No model grades the project any more: the score is read from the pasted report, so the reason
+            // (no brief yet, no "Score: N/100" line) is the learner's to fix. Show it and keep their text.
+            return redirect("/phases/{$phase}")->withInput()->with('error', $e->getMessage());
         }
 
         $attempt = $res['attempt'] > 1 ? "Attempt {$res['attempt']} evaluated" : 'Project evaluated';

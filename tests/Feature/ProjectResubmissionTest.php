@@ -39,11 +39,6 @@ class ProjectResubmissionTest extends TestCase
         ]);
     }
 
-    private function gradingReply(int $score, string $feedback): string
-    {
-        return json_encode(['feedback_md' => $feedback, 'overall_score' => $score, 'passed' => $score >= 70, 'concept_scores' => [], 'security_insights' => '']);
-    }
-
     /** The n-th model call returns the n-th reply (raw message content). */
     private function fakeReplies(string ...$replies): void
     {
@@ -52,11 +47,6 @@ class ProjectResubmissionTest extends TestCase
             $sequence->push(['choices' => [['message' => ['content' => $reply]]]]);
         }
         Http::fake(['openrouter.ai/*' => $sequence]);
-    }
-
-    private function fakeGradings(array ...$gradings): void
-    {
-        $this->fakeReplies(...array_map(fn ($g) => $this->gradingReply($g[0], $g[1]), $gradings));
     }
 
     /** A milestone reply that has what the checks require: sections, specs, steps with Goal bullets + whys + Where, checks. */
@@ -118,10 +108,11 @@ class ProjectResubmissionTest extends TestCase
 
     public function test_the_first_grading_is_recorded_as_attempt_one(): void
     {
-        $this->fakeGradings([74, '# Evaluation FEEDBACK_ONE']);
+        Http::fake();
 
         $this->post('/phases/1/submit', ['submission' => $this->report($this->auditId())])->assertRedirect('/phases/1');
 
+        Http::assertNothingSent();   // the score comes from the report itself
         $attempts = PhaseProgress::first()->project_attempts;
         $this->assertCount(1, $attempts);
         $this->assertSame(1, $attempts[0]['n']);
@@ -129,25 +120,19 @@ class ProjectResubmissionTest extends TestCase
         $this->assertSame('audit', $attempts[0]['kind']);
         $this->assertStringContainsString('DEFECT_ONE_TEXT', $attempts[0]['defects']);
         $this->assertStringNotContainsString('STRENGTH_TEXT', $attempts[0]['defects']);
-        $this->assertStringNotContainsString('RESUBMISSION', $this->message(0));
     }
 
-    public function test_a_resubmission_tells_the_grader_what_was_wrong_before(): void
+    public function test_a_resubmission_is_recorded_as_the_next_attempt(): void
     {
-        $this->fakeGradings([74, '# Evaluation FEEDBACK_ONE'], [81, '# Evaluation FEEDBACK_TWO']);
         $report = $this->report($this->auditId());
 
         $this->post('/phases/1/submit', ['submission' => $report]);
-        $this->post('/phases/1/submit', ['submission' => $report])->assertSessionHas('status', fn ($s) => str_contains($s, 'Attempt 2'));
-
-        $second = $this->message(1);
-        $this->assertStringContainsString('RESUBMISSION — this is attempt 2', $second);
-        $this->assertStringContainsString('74/100', $second);
-        $this->assertStringContainsString('FEEDBACK_ONE', $second);
-        $this->assertStringContainsString('DEFECT_ONE_TEXT', $second);
+        $this->post('/phases/1/submit', ['submission' => str_replace('74/100 — PASS', '81/100 — PASS', $report)])
+            ->assertSessionHas('status', fn ($s) => str_contains($s, 'Attempt 2'));
 
         $attempts = PhaseProgress::first()->project_attempts;
         $this->assertSame([1, 2], array_column($attempts, 'n'));
+        $this->assertSame([74, 81], array_column($attempts, 'score'));
         $this->assertSame(81, PhaseProgress::first()->project_score);
     }
 
@@ -159,21 +144,18 @@ class ProjectResubmissionTest extends TestCase
 
         $this->get('/phases/1')->assertOk()->assertSee('#1 · 74/100')->assertSee('Resubmission:', false)->assertSee('attempt 2');
 
-        $this->fakeGradings([80, '# Evaluation FEEDBACK_NEW']);
         $this->post('/phases/1/submit', ['submission' => $report]);
 
-        $this->assertStringContainsString('RESUBMISSION — this is attempt 2', $this->message(0));
-        $this->assertStringContainsString('FEEDBACK_OLD', $this->message(0));
-        $this->assertCount(2, PhaseProgress::first()->project_attempts);
+        $attempts = PhaseProgress::first()->project_attempts;
+        $this->assertSame([1, 2], array_column($attempts, 'n'));
+        $this->assertStringContainsString('FEEDBACK_OLD', $attempts[0]['feedback_md']);
     }
 
     public function test_only_the_last_ten_attempts_are_kept(): void
     {
         $old = array_map(fn ($n) => ['n' => $n, 'at' => '2026-11-01 10:00:00', 'score' => 50, 'passed' => false, 'kind' => 'code', 'failed_rows' => 0, 'feedback_md' => 'x', 'defects' => ''], range(1, 10));
         PhaseProgress::first()->update(['project_attempts' => $old]);
-        $this->fakeGradings([60, '# Evaluation']);
-
-        $this->post('/phases/1/submit', ['submission' => 'def run(): return 1  # plain code submission']);
+        $this->post('/phases/1/submit', ['submission' => "def run(): return 1  # plain code submission\nScore: 60/100"]);
 
         $attempts = PhaseProgress::first()->project_attempts;
         $this->assertCount(10, $attempts);
@@ -187,7 +169,6 @@ class ProjectResubmissionTest extends TestCase
         $this->assertStringNotContainsString('RESUBMISSION CHECK', $first);
         $this->assertStringNotContainsString('{{', $first);
 
-        $this->fakeGradings([74, '# Evaluation FEEDBACK_ONE']);
         $this->post('/phases/1/submit', ['submission' => $this->report($this->auditId())]);
 
         $again = $this->getJson('/phases/1/audit-prompt')->json('prompt');
@@ -211,14 +192,14 @@ class ProjectResubmissionTest extends TestCase
 
     public function test_the_app_writes_the_plan_for_attempt_two_in_stages_and_stores_it(): void
     {
-        $this->fakeReplies($this->gradingReply(74, '# Evaluation FEEDBACK_ONE'), ...$this->stagedPlan());
+        $this->fakeReplies(...$this->stagedPlan());
         $this->post('/phases/1/submit', ['submission' => $this->report($this->auditId())]);
 
         $this->post('/phases/1/fix-plan')
             ->assertRedirect('/phases/1#attempt-2')
             ->assertSessionHas('status', fn ($s) => str_contains($s, 'attempt 2') && str_contains($s, 'attempt 1 evaluation'));
 
-        Http::assertSentCount(5);   // grading + outline + two milestones + glossary
+        Http::assertSentCount(4);   // outline + two milestones + glossary
 
         $plans = PhaseProgress::first()->fix_plans;
         $this->assertSame([2], array_keys($plans));
@@ -245,13 +226,12 @@ class ProjectResubmissionTest extends TestCase
         $this->assertSame(['1', '2', '3', '4'], $steps[1]);
 
         // the outline request carries everything the findings give; the milestone request carries the layout example
-        $outline = $this->message(1);
+        $outline = $this->message(0);
         $this->assertStringContainsString('MODE: GENERATE_FIX_PLAN', $outline);
         $this->assertStringContainsString('PART: OUTLINE', $outline);
         $this->assertStringContainsString('Learner mode: ON', $outline);
         $this->assertStringContainsString('This Fix Plan is for attempt 2', $outline);
         $this->assertStringContainsString('74/100', $outline);
-        $this->assertStringContainsString('FEEDBACK_ONE', $outline);               // grader feedback
         $this->assertStringContainsString('DEFECT_ONE_TEXT', $outline);            // audit findings: defects
         $this->assertStringContainsString('PARTIAL_GATE_ROW', $outline);           // audit findings: gate table
         $this->assertStringContainsString('RUBRIC_REASON', $outline);              // audit findings: rubric
@@ -266,13 +246,13 @@ class ProjectResubmissionTest extends TestCase
         $this->assertStringContainsString('#### 3. Milestone gates', $outline);
         $this->assertSame(8, preg_match_all('/^## /m', $outline), 'top-level: ARCHITECTURE, NAMES, COMMANDS, REFERENCE CODE, GRADER FEEDBACK, AUDIT FINDINGS, PROJECT BRIEF, YOUR TASK (the outline is plain FINDINGS/MILESTONES lines — the app writes the heading)');
 
-        $milestone = $this->message(2);
+        $milestone = $this->message(1);
         $this->assertStringContainsString('PART: MILESTONE 1 of 2', $milestone);
         $this->assertStringContainsString('LAYOUT EXAMPLE', $milestone);
         $this->assertStringContainsString('#### Step', $milestone);
         $this->assertStringContainsString('1 | Close the gaps | FULL', $milestone);   // the decided outline is repeated for every milestone
 
-        $system = $this->message(1, 'system');
+        $system = $this->message(0, 'system');
         $this->assertStringContainsString('MODE 4: GENERATE FIX PLAN', $system);
         $this->assertStringContainsString('LEARNER MODE (applies to MODE 3 and MODE 4)', $system);
         $this->assertStringNotContainsString('keleton', str_replace('code skeletons', '', $system));   // the skeleton mode is gone
@@ -282,7 +262,7 @@ class ProjectResubmissionTest extends TestCase
     {
         $outline = $this->outlineReply('FIX_ROW_TEXT', '3 | THIRD_ROW_NOT_IN_BRIEF | medium | NONE');
         $outline = str_replace("2 | Tidy the tests | GUIDED | you know tests by now | 2", "2 | Tidy the tests | GUIDED | you know tests by now | 2, 3", $outline);
-        $this->fakeReplies($this->gradingReply(74, '# Evaluation'), $outline, $this->milestoneReply(1), $this->milestoneReply(2), $this->glossaryReply());
+        $this->fakeReplies($outline, $this->milestoneReply(1), $this->milestoneReply(2), $this->glossaryReply());
         $this->post('/phases/1/submit', ['submission' => $this->report($this->auditId())]);
 
         $this->post('/phases/1/fix-plan')->assertSessionHas('status');
@@ -292,8 +272,8 @@ class ProjectResubmissionTest extends TestCase
         $this->assertStringContainsString('> - THIRD_ROW_NOT_IN_BRIEF', $plan);
         $this->assertStringNotContainsString('| 3 | THIRD_ROW_NOT_IN_BRIEF', $plan);   // not a row of the table, so nothing is planned for it
         $this->assertStringContainsString('| 2 | SECOND_ROW', $plan);                  // the others keep sequential numbers
-        $this->assertStringNotContainsString('THIRD_ROW_NOT_IN_BRIEF', $this->message(2));   // and the milestones are not told to fix it
-        $this->assertCount(5, Http::recorded());                                           // grading, outline, 2 milestones, glossary: NONE needed no second try
+        $this->assertStringNotContainsString('THIRD_ROW_NOT_IN_BRIEF', $this->message(1));   // and the milestones are not told to fix it
+        $this->assertCount(4, Http::recorded());                                           // outline, 2 milestones, glossary: NONE needed no second try
     }
 
     public function test_a_quote_that_is_not_in_the_brief_is_sent_back_before_the_finding_is_dropped(): void
@@ -301,12 +281,12 @@ class ProjectResubmissionTest extends TestCase
         $both = fn (string $outline): string => str_replace('| you know tests by now | 2', '| you know tests by now | 2, 3', $outline);
         $guess = $both($this->outlineReply('FIX_ROW_TEXT', '3 | THIRD_ROW_PARAPHRASED | medium | something close to what the brief says'));
         $fixed = $both($this->outlineReply('FIX_ROW_TEXT', '3 | THIRD_ROW_PARAPHRASED | medium | Passing score: 70/100'));
-        $this->fakeReplies($this->gradingReply(74, '# Evaluation'), $guess, $fixed, $this->milestoneReply(1), $this->milestoneReply(2, 'STEP_GOAL', 2), $this->glossaryReply());
+        $this->fakeReplies($guess, $fixed, $this->milestoneReply(1), $this->milestoneReply(2, 'STEP_GOAL', 2), $this->glossaryReply());
         $this->post('/phases/1/submit', ['submission' => $this->report($this->auditId())]);
 
         $this->post('/phases/1/fix-plan')->assertSessionHas('status');
 
-        $this->assertStringContainsString('finding 3: «something close to what the brief says» is not in the brief', $this->message(2));   // told which one, and how to answer
+        $this->assertStringContainsString('finding 3: «something close to what the brief says» is not in the brief', $this->message(1));   // told which one, and how to answer
         $plan = PhaseProgress::first()->fix_plans[2]['md'];
         $this->assertStringContainsString('| 3 | THIRD_ROW_PARAPHRASED | medium | "Passing score: 70/100" |', $plan);   // the corrected quote kept it
         $this->assertStringNotContainsString('Not planned', $plan);
@@ -315,7 +295,7 @@ class ProjectResubmissionTest extends TestCase
     public function test_a_quote_still_not_in_the_brief_on_the_last_try_is_dropped_and_the_rest_is_kept(): void
     {
         $guess = $this->outlineReply('FIX_ROW_TEXT', '3 | THIRD_ROW_PARAPHRASED | medium | something close to what the brief says');
-        $this->fakeReplies($this->gradingReply(74, '# Evaluation'), $guess, $guess, $guess, $this->milestoneReply(1), $this->milestoneReply(2), $this->glossaryReply());
+        $this->fakeReplies($guess, $guess, $guess, $this->milestoneReply(1), $this->milestoneReply(2), $this->glossaryReply());
         $this->post('/phases/1/submit', ['submission' => $this->report($this->auditId())]);
 
         $this->post('/phases/1/fix-plan')->assertSessionHas('status');
@@ -328,19 +308,19 @@ class ProjectResubmissionTest extends TestCase
     public function test_a_finding_that_only_says_where_and_not_what_is_sent_back(): void
     {
         $bare = str_replace('1 | FIX_ROW_TEXT |', '1 | `detector.py:15-19` |', $this->outlineReply());
-        $this->fakeReplies($this->gradingReply(74, '# Evaluation'), $bare, $this->outlineReply(), $this->milestoneReply(1), $this->milestoneReply(2), $this->glossaryReply());
+        $this->fakeReplies($bare, $this->outlineReply(), $this->milestoneReply(1), $this->milestoneReply(2), $this->glossaryReply());
         $this->post('/phases/1/submit', ['submission' => $this->report($this->auditId())]);
 
         $this->post('/phases/1/fix-plan')->assertSessionHas('status');
 
-        $this->assertStringContainsString('says only where, not what is wrong', $this->message(2));
+        $this->assertStringContainsString('says only where, not what is wrong', $this->message(1));
         $this->assertStringContainsString('| 1 | FIX_ROW_TEXT |', PhaseProgress::first()->fix_plans[2]['md']);
     }
 
     public function test_an_outline_where_no_finding_has_a_real_quote_is_rejected(): void
     {
         $invented = "FINDINGS\n1 | FIX_ROW_TEXT | high | words that are nowhere in the brief at all\n\nMILESTONES\n1 | Close the gaps | FULL | why | 1\n\nEND OF DOCUMENT";
-        $this->fakeReplies($this->gradingReply(74, '# Evaluation'), $invented, $invented, $invented);
+        $this->fakeReplies($invented, $invented, $invented);
         $this->post('/phases/1/submit', ['submission' => $this->report($this->auditId())]);
 
         $this->post('/phases/1/fix-plan')->assertSessionHas('error', fn ($e) => str_contains($e, 'Nothing was saved'));
@@ -369,7 +349,7 @@ class ProjectResubmissionTest extends TestCase
     {
         $messy = str_replace("### F1.1 First fix", "AI Security Engineers need clear errors. Intro paragraph that is not part of the layout.\n\n### F1.1 First fix", $this->milestoneReply(1));
         $messy = str_replace("*Commit message:* `Fix 1`\n\nEND OF DOCUMENT", "*Commit message: Fix the first thing*\n\n## GLOSSARY\n- **x** — a stray glossary\n\nEND OF DOCUMENT", $messy);
-        $this->fakeReplies($this->gradingReply(74, '# Evaluation'), $this->outlineReply(), $messy, $this->milestoneReply(2), $this->glossaryReply());
+        $this->fakeReplies($this->outlineReply(), $messy, $this->milestoneReply(2), $this->glossaryReply());
         $this->post('/phases/1/submit', ['submission' => $this->report($this->auditId())]);
 
         $this->post('/phases/1/fix-plan')->assertSessionHas('status');
@@ -384,13 +364,13 @@ class ProjectResubmissionTest extends TestCase
     public function test_a_milestone_that_has_no_steps_is_rejected_and_asked_again(): void
     {
         $noSteps = "## Fix Milestone 1: Close the gaps\n\n### F1.1 First fix\n\n**Spec:**\n- the first fix works\n\n**✅ Checks for F1.1:**\n- `python main.py` → `OK`\n\nEND OF DOCUMENT";
-        $this->fakeReplies($this->gradingReply(74, '# Evaluation'), $this->outlineReply(), $noSteps, $this->milestoneReply(1), $this->milestoneReply(2), $this->glossaryReply());
+        $this->fakeReplies($this->outlineReply(), $noSteps, $this->milestoneReply(1), $this->milestoneReply(2), $this->glossaryReply());
         $this->post('/phases/1/submit', ['submission' => $this->report($this->auditId())]);
 
         $this->post('/phases/1/fix-plan')->assertSessionHas('status');
 
-        Http::assertSentCount(6);   // grading + outline + milestone 1 twice + milestone 2 + glossary
-        $retry = $this->message(3);
+        Http::assertSentCount(5);   // outline + milestone 1 twice + milestone 2 + glossary
+        $retry = $this->message(2);
         $this->assertStringContainsString('YOUR PREVIOUS REPLY WAS REJECTED', $retry);
         $this->assertStringContainsString('step blocks are missing', $retry);
         $this->assertStringContainsString('STEP_GOAL', PhaseProgress::first()->fix_plans[2]['md']);   // the good second reply was kept
@@ -400,7 +380,7 @@ class ProjectResubmissionTest extends TestCase
     {
         $noSteps = "## Fix Milestone 1: Close the gaps\n\n### F1.1 First fix\n\n**Spec:**\n- works\n\n**✅ Checks for F1.1:**\n- `x` → `y`\n\nEND OF DOCUMENT";
         PhaseProgress::first()->update(['fix_plans' => [2 => ['md' => 'OLD_PLAN_TEXT', 'from' => 1, 'at' => '2026-11-08 10:00:00']]]);
-        $this->fakeReplies($this->gradingReply(74, '# Evaluation'), $this->outlineReply(), $noSteps, $noSteps, $noSteps);
+        $this->fakeReplies($this->outlineReply(), $noSteps, $noSteps, $noSteps);
         $this->post('/phases/1/submit', ['submission' => $this->report($this->auditId())]);
 
         $this->post('/phases/1/fix-plan')
@@ -413,18 +393,18 @@ class ProjectResubmissionTest extends TestCase
     public function test_goal_bullets_without_their_whys_are_rejected(): void
     {
         $noWhys = str_replace([' *→ because it was broken*', ' *→ so you know*'], '', $this->milestoneReply(1));
-        $this->fakeReplies($this->gradingReply(74, '# Evaluation'), $this->outlineReply(), $noWhys, $this->milestoneReply(1), $this->milestoneReply(2), $this->glossaryReply());
+        $this->fakeReplies($this->outlineReply(), $noWhys, $this->milestoneReply(1), $this->milestoneReply(2), $this->glossaryReply());
         $this->post('/phases/1/submit', ['submission' => $this->report($this->auditId())]);
 
         $this->post('/phases/1/fix-plan');
 
-        $this->assertStringContainsString('must end with its why', $this->message(3));
+        $this->assertStringContainsString('must end with its why', $this->message(2));
     }
 
     public function test_a_reference_solution_the_model_adds_is_dropped(): void
     {
         $withSolution = str_replace("*Commit message:*", "#### Reference solution — Milestone 1\n\n```python\nINVENTED_CODE = 1\n```\n\n*Commit message:*", $this->milestoneReply(1));
-        $this->fakeReplies($this->gradingReply(74, '# Evaluation'), $this->outlineReply(), $withSolution, $this->milestoneReply(2), $this->glossaryReply());
+        $this->fakeReplies($this->outlineReply(), $withSolution, $this->milestoneReply(2), $this->glossaryReply());
         $this->post('/phases/1/submit', ['submission' => $this->report($this->auditId())]);
 
         $this->post('/phases/1/fix-plan');
@@ -436,7 +416,7 @@ class ProjectResubmissionTest extends TestCase
 
     public function test_a_failing_glossary_does_not_fail_the_plan(): void
     {
-        $this->fakeReplies($this->gradingReply(74, '# Evaluation'), $this->outlineReply(), $this->milestoneReply(1), $this->milestoneReply(2), 'no bullets here', 'still none', 'nothing');
+        $this->fakeReplies($this->outlineReply(), $this->milestoneReply(1), $this->milestoneReply(2), 'no bullets here', 'still none', 'nothing');
         $this->post('/phases/1/submit', ['submission' => $this->report($this->auditId())]);
 
         $this->post('/phases/1/fix-plan')->assertSessionHas('status');
@@ -452,7 +432,7 @@ class ProjectResubmissionTest extends TestCase
         $milestone = $this->milestoneReply(1);
         $cut = strpos($milestone, 'fix *→ because');
         $this->fakeReplies(
-            $this->gradingReply(74, '# Evaluation'), $this->outlineReply(),
+            $this->outlineReply(),
             substr($milestone, 0, $cut + 4), substr($milestone, $cut + 4),   // milestone 1 arrives in two pieces
             $this->milestoneReply(2), $this->glossaryReply(),
         );
@@ -460,8 +440,8 @@ class ProjectResubmissionTest extends TestCase
 
         $this->post('/phases/1/fix-plan')->assertSessionHas('status');
 
-        Http::assertSentCount(6);
-        $this->assertStringContainsString('YOUR REPLY SO FAR', $this->message(3));
+        Http::assertSentCount(5);
+        $this->assertStringContainsString('YOUR REPLY SO FAR', $this->message(2));
         $this->assertStringContainsString('do the STEP_GOAL fix *→ because it was broken*', PhaseProgress::first()->fix_plans[2]['md']);
     }
 
@@ -488,18 +468,18 @@ class ProjectResubmissionTest extends TestCase
     public function test_the_request_carries_the_projects_real_names_so_the_model_does_not_invent_methods(): void
     {
         PhaseProgress::first()->update(['implementation_plan_md' => self::PLAN_WITH_SOLUTIONS]);
-        $this->fakeReplies($this->gradingReply(74, '# Evaluation'), ...$this->stagedPlan());
+        $this->fakeReplies(...$this->stagedPlan());
         $this->post('/phases/1/submit', ['submission' => $this->report($this->auditId())]);
 
         $this->post('/phases/1/fix-plan');
 
-        $outline = $this->message(1);
+        $outline = $this->message(0);
         $this->assertStringContainsString('NAMES THAT EXIST IN THE PROJECT', $outline);
         $this->assertStringContainsString('`detector.py — def analyze(self, logs)`', $outline);
         $this->assertStringContainsString('COMMANDS THAT WORK IN THE PROJECT', $outline);
         $this->assertStringContainsString('`python -m unittest discover -s tests -t . -v` → `OK`', $outline);
 
-        $milestone = $this->message(2);
+        $milestone = $this->message(1);
         $this->assertStringContainsString('Use ONLY the names listed', $milestone);
         $this->assertStringContainsString('ONE way to do each thing', $milestone);
         $this->assertStringContainsString('Use no new library or tool', $milestone);
@@ -509,12 +489,12 @@ class ProjectResubmissionTest extends TestCase
     {
         $dots = str_replace('`Scan finished.`', '`Ran 2 tests ... OK`', $this->milestoneReply(1));
         $badCommit = str_replace('*Commit message:* `Fix 2`', '*Commit message:* `Fix 2 and tidy*', $this->milestoneReply(2));
-        $this->fakeReplies($this->gradingReply(74, '# Evaluation'), $this->outlineReply(), $dots, $this->milestoneReply(1), $badCommit, $this->glossaryReply());
+        $this->fakeReplies($this->outlineReply(), $dots, $this->milestoneReply(1), $badCommit, $this->glossaryReply());
         $this->post('/phases/1/submit', ['submission' => $this->report($this->auditId())]);
 
         $this->post('/phases/1/fix-plan')->assertSessionHas('status');
 
-        $this->assertStringContainsString('never use dots as a placeholder', $this->message(3));   // milestone 1 was sent back once
+        $this->assertStringContainsString('never use dots as a placeholder', $this->message(2));   // milestone 1 was sent back once
         $plan = PhaseProgress::first()->fix_plans[2]['md'];
         $this->assertStringNotContainsString('...', $plan);
         $this->assertStringContainsString('*Commit message:* `Fix 2 and tidy`', $plan);          // one balanced pair of backticks
@@ -534,12 +514,12 @@ class ProjectResubmissionTest extends TestCase
     public function test_every_part_gets_only_the_context_it_needs(): void
     {
         PhaseProgress::first()->update(['implementation_plan_md' => self::PLAN_WITH_SOLUTIONS]);
-        $this->fakeReplies($this->gradingReply(74, '# Evaluation'), ...$this->stagedPlan());
+        $this->fakeReplies(...$this->stagedPlan());
         $this->post('/phases/1/submit', ['submission' => $this->report($this->auditId())]);
 
         $this->post('/phases/1/fix-plan');
 
-        [$outline, $milestone, $glossary] = [$this->message(1), $this->message(2), $this->message(4)];
+        [$outline, $milestone, $glossary] = [$this->message(0), $this->message(1), $this->message(3)];
 
         // the outline decides what to fix: findings + brief, but no code
         $this->assertStringContainsString('Core Functionality [40%]', $outline);
@@ -585,30 +565,30 @@ class ProjectResubmissionTest extends TestCase
     public function test_a_new_library_is_rejected_and_the_model_is_told_why(): void
     {
         $withInstall = str_replace('check it *→ so you know*', 'run `pip install pycodestyle` *→ a style checker*', $this->milestoneReply(1));
-        $this->fakeReplies($this->gradingReply(74, '# Evaluation'), $this->outlineReply(), $withInstall, $this->milestoneReply(1), $this->milestoneReply(2), $this->glossaryReply());
+        $this->fakeReplies($this->outlineReply(), $withInstall, $this->milestoneReply(1), $this->milestoneReply(2), $this->glossaryReply());
         $this->post('/phases/1/submit', ['submission' => $this->report($this->auditId())]);
 
         $this->post('/phases/1/fix-plan')->assertSessionHas('status');
 
-        $this->assertStringContainsString('new library or tool', $this->message(3));
+        $this->assertStringContainsString('new library or tool', $this->message(2));
         $this->assertStringNotContainsString('pycodestyle', PhaseProgress::first()->fix_plans[2]['md']);
     }
 
     public function test_alternatives_inside_a_goal_bullet_are_rejected(): void
     {
         $either = str_replace('do the STEP_GOAL fix *→', 'convert the value to text or either skip it *→', $this->milestoneReply(1));
-        $this->fakeReplies($this->gradingReply(74, '# Evaluation'), $this->outlineReply(), $either, $this->milestoneReply(1), $this->milestoneReply(2), $this->glossaryReply());
+        $this->fakeReplies($this->outlineReply(), $either, $this->milestoneReply(1), $this->milestoneReply(2), $this->glossaryReply());
         $this->post('/phases/1/submit', ['submission' => $this->report($this->auditId())]);
 
         $this->post('/phases/1/fix-plan');
 
-        $this->assertStringContainsString('choose ONE way', $this->message(3));
+        $this->assertStringContainsString('choose ONE way', $this->message(2));
     }
 
     public function test_a_milestone_keeps_one_commit_line_the_last_one(): void
     {
         $twoCommits = str_replace('*Commit message:* `Fix 1`', "*Commit message:* `first section`\n\n*Commit message:* `Fix 1`", $this->milestoneReply(1));
-        $this->fakeReplies($this->gradingReply(74, '# Evaluation'), ...[$this->outlineReply(), $twoCommits, $this->milestoneReply(2), $this->glossaryReply()]);
+        $this->fakeReplies(...[$this->outlineReply(), $twoCommits, $this->milestoneReply(2), $this->glossaryReply()]);
         $this->post('/phases/1/submit', ['submission' => $this->report($this->auditId())]);
 
         $this->post('/phases/1/fix-plan');
@@ -627,12 +607,12 @@ class ProjectResubmissionTest extends TestCase
     public function test_a_plan_that_was_not_in_learner_mode_gets_a_standard_request(): void
     {
         PhaseProgress::first()->update(['implementation_plan_md' => "# Implementation Plan: Test Sentinel\n\n## Milestone 1: Setup\n- [ ] x"]);
-        $this->fakeReplies($this->gradingReply(55, '# Evaluation'), "# Fix Plan\n\nEND OF DOCUMENT");
-        $this->post('/phases/1/submit', ['submission' => 'def run(): return 1  # plain code submission']);
+        $this->fakeReplies("# Fix Plan\n\nEND OF DOCUMENT");
+        $this->post('/phases/1/submit', ['submission' => "def run(): return 1  # plain code submission\nScore: 55/100"]);
 
         $this->post('/phases/1/fix-plan');
 
-        $request = $this->message(1);
+        $request = $this->message(0);
         $this->assertStringNotContainsString('Learner mode: ON', $request);
         $this->assertStringContainsString('graded from pasted code', $request);   // no audit report: the grader feedback is the list of findings
         $this->assertStringContainsString('NOT PASSED YET', $request);
@@ -641,14 +621,11 @@ class ProjectResubmissionTest extends TestCase
     public function test_every_attempt_keeps_its_own_plan(): void
     {
         $report = $this->report($this->auditId());
-        $this->fakeReplies(...[
-            $this->gradingReply(74, '# Evaluation FEEDBACK_ONE'), ...$this->stagedPlan(),
-            $this->gradingReply(81, '# Evaluation FEEDBACK_TWO'), ...$this->stagedPlan('SECOND_ROUND_ROW'),
-        ]);
+        $this->fakeReplies(...[...$this->stagedPlan(), ...$this->stagedPlan('SECOND_ROUND_ROW')]);
 
         $this->post('/phases/1/submit', ['submission' => $report]);
         $this->post('/phases/1/fix-plan');
-        $this->post('/phases/1/submit', ['submission' => $report]);
+        $this->post('/phases/1/submit', ['submission' => str_replace('DEFECT_ONE_TEXT', 'DEFECT_TWO_TEXT', $report)]);
         $this->post('/phases/1/fix-plan')->assertRedirect('/phases/1#attempt-3');
 
         $plans = PhaseProgress::first()->fix_plans;
@@ -657,15 +634,15 @@ class ProjectResubmissionTest extends TestCase
         $this->assertStringContainsString('SECOND_ROUND_ROW', $plans[3]['md']);
         $this->assertSame(2, $plans[3]['from']);
 
-        $request = $this->message(6);   // calls: 0 grading, 1-4 the plan for attempt 2, 5 grading, 6 the outline for attempt 3
+        $request = $this->message(4);   // calls: 0-3 the plan for attempt 2, 4 the outline for attempt 3
         $this->assertStringContainsString('This Fix Plan is for attempt 3', $request);
         $this->assertStringContainsString('EARLIER ATTEMPTS', $request);
-        $this->assertStringContainsString('FEEDBACK_ONE', $request);   // what attempt 1 found, as context
+        $this->assertStringContainsString('DEFECT_ONE_TEXT', $request);   // what attempt 1 found, as context
     }
 
     public function test_creating_the_plan_again_replaces_only_that_attempts_plan(): void
     {
-        $this->fakeReplies($this->gradingReply(74, '# Evaluation'), ...$this->stagedPlan(), ...$this->stagedPlan('REDONE_ROW'));
+        $this->fakeReplies(...$this->stagedPlan(), ...$this->stagedPlan('REDONE_ROW'));
         $this->post('/phases/1/submit', ['submission' => $this->report($this->auditId())]);
 
         $this->post('/phases/1/fix-plan');
@@ -689,7 +666,7 @@ class ProjectResubmissionTest extends TestCase
             ->assertDontSee('Resubmission:', false);
 
         $report = $this->report($this->auditId());
-        $this->fakeReplies(...[$this->gradingReply(74, '# Evaluation FEEDBACK_ONE'), ...$this->stagedPlan(), $this->gradingReply(81, '# Evaluation FEEDBACK_TWO'), ...$this->stagedPlan()]);
+        $this->fakeReplies(...[...$this->stagedPlan(), ...$this->stagedPlan()]);
         $this->post('/phases/1/submit', ['submission' => $report]);
 
         $this->get('/phases/1')->assertOk()
@@ -722,7 +699,6 @@ class ProjectResubmissionTest extends TestCase
 
     public function test_the_evaluation_summary_sits_under_the_phase_notes_above_everything_else(): void
     {
-        $this->fakeGradings([74, '# Evaluation FEEDBACK_ONE']);
         $this->post('/phases/1/submit', ['submission' => $this->report($this->auditId())]);
 
         $html = $this->get('/phases/1')->assertOk()->getContent();

@@ -529,6 +529,10 @@ PROMPT;
     private static function attemptEntry(int $number, int $score, bool $passed, string $submission, string $feedback, ?string $at): array
     {
         $isAudit = self::isAuditReport($submission);
+        // When the feedback is the pasted audit report itself, keep only its verdict: the defects are kept below.
+        if (self::isAuditReport($feedback) && ($verdict = self::reportSections($feedback, [10])) !== '') {
+            $feedback = $verdict;
+        }
 
         return [
             'n' => $number,
@@ -706,6 +710,11 @@ PROMPT;
         $findings = self::isAuditReport($report)
             ? self::reportSections($report, [3, 4, 5, 6, 9, 10])
             : '_This attempt was graded from pasted code, not from an audit report — the grader feedback above is the list of findings._';
+        // Since the score is read from the pasted report, the stored "feedback" of an audit attempt IS that report:
+        // sending it again would repeat everything the findings already carry (snapshot, strengths, …) to a small model.
+        $evaluation = self::isAuditReport((string) $progress->project_eval_md)
+            ? '_The score was read from the audit report itself — its findings are in the next section._'
+            : trim((string) $progress->project_eval_md);
         $earlier = count($history) > 1
             ? "## EARLIER ATTEMPTS (context only — do not plan again for problems that were already fixed)\n\n".self::formatAttempts(array_slice($history, 0, -1), 2)."\n\n"
             : '';
@@ -739,7 +748,7 @@ PROMPT;
             '{{KNOWN_NAMES}}' => $part === 'GLOSSARY' ? $notNeeded : $knownNames,
             '{{KNOWN_COMMANDS}}' => $part === 'GLOSSARY' ? $notNeeded : $knownCommands,
             '{{REFERENCE_CODE}}' => str_starts_with($part, 'MILESTONE') || $part === 'WHOLE PLAN' ? self::demoteHeadings($referenceCode, 3) : $notNeeded,
-            '{{EVALUATION}}' => $part === 'GLOSSARY' ? $notNeeded : self::demoteHeadings(trim((string) $progress->project_eval_md)),
+            '{{EVALUATION}}' => $part === 'GLOSSARY' ? $notNeeded : self::demoteHeadings($evaluation),
             '{{FINDINGS}}' => $part === 'GLOSSARY' ? $notNeeded : self::demoteHeadings($findings !== '' ? $findings : '_The report had no findings sections — use the grader feedback above._'),
             '{{EARLIER}}' => $part === 'GLOSSARY' || str_starts_with($part, 'MILESTONE') ? '' : self::demoteHeadings($earlier),
             '{{BRIEF}}' => $part === 'OUTLINE' || $part === 'WHOLE PLAN' ? self::demoteHeadings((string) $progress->mega_project_md) : $notNeeded,
@@ -842,17 +851,20 @@ PROMPT;
 
         // Parse score from Claude's pasted report — expect "Score: XX/100" or "Overall Score: XX/100"
         $plain = preg_replace('/^```[a-z]*\s*$/mi', '', $submission);
-        if (! preg_match('/(?:overall\s+)?score[:\s]+(\d{1,3})\s*[\/\\\\]\s*100/i', $plain, $scoreMatch)) {
+        // The LAST "score: N/100" is the verdict: a report can quote the brief's "Passing score: 70/100" earlier on,
+        // and the audit format puts "Self-assessed score: N/100" in its final Verdict section.
+        if (! preg_match_all('/(?:overall\s+)?score[:\s]+(\d{1,3})\s*[\/\\\\]\s*100/i', $plain, $scoreMatches, PREG_SET_ORDER | PREG_OFFSET_CAPTURE)) {
             throw new \RuntimeException('No score found in the pasted report. Claude\'s report must contain a line like "Score: 85/100". Paste the full report and try again.');
         }
-        $score = min(100, max(0, (int) $scoreMatch[1]));
+        $scoreMatch = end($scoreMatches);
+        $score = min(100, max(0, (int) $scoreMatch[1][0]));
 
         if ($score === 0) {
             throw new \RuntimeException('Score 0 detected — something looks wrong. Check you pasted the full Claude evaluation report (it must contain "Score: XX/100").');
         }
 
-        // Parse feedback — everything after the score line, or the full text
-        $feedbackMd = preg_replace('/(?:overall\s+)?score[:\s]+\d{1,3}\s*[\/\\\\]\s*100/i', '', $plain, 1);
+        // Feedback = the report without the verdict score itself (shown separately), or the full text
+        $feedbackMd = substr_replace($plain, '', $scoreMatch[0][1], strlen($scoreMatch[0][0]));
         $feedbackMd = trim($feedbackMd) ?: $submission;
 
         $passed = $score >= 70;

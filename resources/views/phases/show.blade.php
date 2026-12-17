@@ -376,7 +376,9 @@
             const box = document.getElementById('research-prompt-box');
             const loading = document.getElementById('prompt-loading');
             const copyBtn = document.getElementById('copy-btn');
-            const nextBtn = document.getElementById('stage1-next');
+            // The old "Next" button (#stage1-next) was removed in the phase revamp; looking it up
+            // returned null and crashed here before the fetch ran, so the spinner never stopped.
+            const nextBtn = document.getElementById('close-research');
 
             if (promptText) {
                 // Already loaded
@@ -430,14 +432,17 @@
             });
         }
 
+        // #stage-2 no longer exists on the page; keep these helpers harmless if they are called.
         function goToStage2() {
-            document.getElementById('stage-2').classList.remove('hidden');
-            document.getElementById('stage-2').scrollIntoView({ behavior: 'smooth', block: 'start' });
+            const stage2 = document.getElementById('stage-2');
+            if (!stage2) return;
+            stage2.classList.remove('hidden');
+            stage2.scrollIntoView({ behavior: 'smooth', block: 'start' });
         }
 
         function goToStage1() {
-            document.getElementById('stage-2').classList.add('hidden');
-            document.getElementById('stage-1').scrollIntoView({ behavior: 'smooth', block: 'start' });
+            document.getElementById('stage-2')?.classList.add('hidden');
+            document.getElementById('stage-1')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
         }
 
         // Prompt boxes in the Submit section (audit prompt, fix plan prompt) work the same way.

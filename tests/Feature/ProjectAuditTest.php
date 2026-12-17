@@ -36,25 +36,6 @@ class ProjectAuditTest extends TestCase
         ]);
     }
 
-    private function fakeEvaluation(int $score = 85, bool $passed = true): void
-    {
-        $json = json_encode([
-            'feedback_md' => '# Project Evaluation Summary\nSolid work.',
-            'overall_score' => $score,
-            'passed' => $passed,
-            'concept_scores' => [],
-            'security_insights' => '',
-        ]);
-        Http::fake(['openrouter.ai/*' => Http::response(['choices' => [['message' => ['content' => $json]]]])]);
-    }
-
-    private function sentUserMessage(): string
-    {
-        $messages = Http::recorded()->first()[0]->data()['messages'];
-
-        return collect($messages)->firstWhere('role', 'user')['content'];
-    }
-
     private function auditId(): string
     {
         return $this->getJson('/phases/1/audit-prompt')->json('audit_id');
@@ -176,26 +157,24 @@ class ProjectAuditTest extends TestCase
         $this->assertSame(4, PhaseService::auditFailedRows($report));
     }
 
-    public function test_a_valid_report_is_graded_against_the_brief_and_the_gates_only(): void
+    public function test_a_valid_report_is_graded_from_its_own_verdict_without_calling_a_model(): void
     {
-        $this->fakeEvaluation(85, true);
+        Http::fake();
 
-        $this->post('/phases/1/submit', ['submission' => $this->report($this->auditId())])->assertRedirect('/phases/1');
+        $this->post('/phases/1/submit', ['submission' => $this->report($this->auditId())])
+            ->assertRedirect('/phases/1')
+            ->assertSessionMissing('error');
 
-        $message = $this->sentUserMessage();
-        $this->assertStringContainsString('Submission type: AUDIT REPORT', $message);
-        $this->assertStringContainsString('commit visible', $message);
-        $this->assertStringNotContainsString('SECRET_REFERENCE_CODE', $message);
-        $this->assertStringNotContainsString('STEP_ONLY_TEXT', $message);
-
+        Http::assertNothingSent();
         $progress = PhaseProgress::first();
-        $this->assertSame(85, $progress->project_score);
+        $this->assertSame(85, $progress->project_score);   // "Self-assessed score: 85/100"
         $this->assertSame('completed', $progress->status);
+        $this->assertStringContainsString('## 3. Milestone gates', $progress->project_eval_md);
     }
 
     public function test_a_report_with_failed_gates_cannot_pass(): void
     {
-        $this->fakeEvaluation(90, true);
+        Http::fake();
 
         $this->post('/phases/1/submit', ['submission' => $this->report($this->auditId(), 'FAIL')]);
 
@@ -218,16 +197,28 @@ class ProjectAuditTest extends TestCase
         $this->assertNull(PhaseProgress::first()->project_score);
     }
 
-    public function test_an_unreadable_model_reply_shows_a_message_instead_of_crashing(): void
+    public function test_a_submission_without_a_score_line_is_rejected_with_the_reason(): void
     {
-        Http::fake(['openrouter.ai/*' => Http::response(['choices' => [['message' => ['content' => '{ this is not json at all']]]])]);
+        Http::fake();
 
-        $this->post('/phases/1/submit', ['submission' => $this->report($this->auditId())])
+        $this->post('/phases/1/submit', ['submission' => 'def run(): return 1  # no score anywhere in here'])
             ->assertRedirect('/phases/1')
-            ->assertSessionHas('error')
+            ->assertSessionHas('error', fn ($e) => str_contains($e, 'No score found'))
             ->assertSessionHasInput('submission');
 
+        Http::assertNothingSent();
         $this->assertNull(PhaseProgress::first()->project_score);
+    }
+
+    public function test_the_verdict_score_wins_over_a_passing_score_quoted_earlier(): void
+    {
+        $report = str_replace('## 1. Snapshot', "Brief says: Passing score: 70/100.\n\n## 1. Snapshot", $this->report($this->auditId()));
+
+        $this->post('/phases/1/submit', ['submission' => $report])->assertSessionMissing('error');
+
+        $progress = PhaseProgress::first();
+        $this->assertSame(85, $progress->project_score);
+        $this->assertStringContainsString('Passing score: 70/100', $progress->project_eval_md);   // only the verdict score is taken out
     }
 
     public function test_a_report_without_an_audit_id_is_rejected(): void
@@ -252,26 +243,25 @@ class ProjectAuditTest extends TestCase
 
     public function test_a_report_pasted_inside_a_code_fence_is_still_accepted(): void
     {
-        $this->fakeEvaluation(80, true);
 
         $this->post('/phases/1/submit', ['submission' => "```markdown\n".$this->report($this->auditId())."\n```"])
             ->assertRedirect('/phases/1')
             ->assertSessionMissing('error');
 
-        $this->assertSame(80, PhaseProgress::first()->project_score);
+        $this->assertSame(85, PhaseProgress::first()->project_score);
     }
 
-    public function test_plain_code_submissions_are_graded_as_before(): void
+    public function test_a_plain_pasted_evaluation_with_a_score_line_is_accepted(): void
     {
-        $this->fakeEvaluation(75, true);
+        Http::fake();
 
-        $this->post('/phases/1/submit', ['submission' => 'def run(): return 1  # my whole project in one file'])
-            ->assertRedirect('/phases/1');
+        $this->post('/phases/1/submit', ['submission' => "# Evaluation\n\nOverall Score: 75/100\n\nWorks, tests are thin."])
+            ->assertRedirect('/phases/1')
+            ->assertSessionMissing('error');
 
-        $message = $this->sentUserMessage();
-        $this->assertStringNotContainsString('AUDIT REPORT', $message);
-        $this->assertStringContainsString('Implementation Plan (check the submission', $message);
+        Http::assertNothingSent();
         $this->assertSame(75, PhaseProgress::first()->project_score);
+        $this->assertSame('code', PhaseProgress::first()->project_attempts[0]['kind']);
     }
 
     public function test_phase_page_offers_the_audit_prompt_button(): void
