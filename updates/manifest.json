@@ -1,5 +1,5 @@
 {
-    "version": 69,
+    "version": 70,
     "files": {
         ".agents/AGENTS.md": "819855c41f0d09b59b094509dc14b3cb",
         ".agents/skills/blast-radius/SKILL.md": "e0bd6c95cc1207cb745241a57efd2afa",
@@ -67,7 +67,7 @@
         "app/Support/CodeComments.php": "2828ac70bfe03a6187e2fd7d9ba402dd",
         "app/Support/LearnerInstructions.php": "c8f3427897e3603ca114841eff2e3796",
         "app/Support/LearnerName.php": "97e99e0a6ccb886d227147dc1b780f15",
-        "app/Support/PastedText.php": "87d9a86e0fde09a72d54b141bf884d6d",
+        "app/Support/PastedText.php": "f80056c611ae0b5004d06a49dcb99583",
         "app/Support/StudyMode.php": "2ba9898f99736b6d13311c6f860bb6ac",
         "artisan": "e66bb13691f6184c762c196427d8e685",
         "bootstrap/app.php": "b7e1a34e4d6b3c60b638ced8aae7864d",
@@ -194,7 +194,7 @@
         "tests/Unit/ChunkerTest.php": "20436aa80efc7d20990fd59faa7ad512",
         "tests/Unit/ExampleTest.php": "3f679e9508c834f0ad95943455fcd836",
         "tests/Unit/JsonParseTest.php": "cc55c4f4ca3ce8d6076a839ea6b376da",
-        "tests/Unit/PastedTextTest.php": "765f275f49e01e876e00820ca46e5727",
+        "tests/Unit/PastedTextTest.php": "acba793392b6270c3aea3df643f4cb47",
         "vite.config.js": "8ef22d264079dab94f6d36526b0cb1bc"
     }
 }
