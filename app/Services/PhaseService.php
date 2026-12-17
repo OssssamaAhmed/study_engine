@@ -124,6 +124,10 @@ class PhaseService
             ? "\n- **Prior phases completed (full skill stack):**\n{$priorPhaseSummary}"
             : '';
 
+        // User requirement: the portfolio is ONE growing project. Each phase's project extends the previous phase's
+        // project (same codebase, same problem space) instead of jumping to an unrelated idea.
+        [$projectSection, $continuityLogic, $continuityOutput, $continuityConstraint] = $this->projectContinuity($phaseNumber, $totalPhases);
+
         return <<<PROMPT
 You will act as a 2026 AI Security Engineering talent analyst and curriculum researcher. Your goal is to conduct thorough, live-verified research to identify high-signal, real-world portfolio project directions scaled to my exact skill level and learning progression.
 
@@ -152,7 +156,7 @@ Strict Verification Rule: If a source is blocked, paywalled, or inaccessible, st
 Phase-Adaptive Feasibility Filter: Scale project scope dynamically using Phase {$phaseNumber} of {$totalPhases}—target 1–2 week builds for early phases and up to 3–4 week integrated systems for advanced phases. Discard anything requiring paid cloud GPUs, enterprise API budgets, or multi-month timelines. Standard free-tier or low-cost APIs are acceptable.
 
 Synthesize the top 5 areas, their underlying attack vectors, and one opinionated #1 pick into a single unified section with zero repetition.
-
+{$continuityLogic}
 Keep all reasoning hidden by default. If I say "Show Logic" and reasoning is not cached, reconstruct it by reverse-engineering the output.
 
 Output Delivery (Visible): Deliver only the final research brief directly to me—direct, pragmatic, structured, and free of fluff.
@@ -162,7 +166,7 @@ Output Delivery (Visible): Deliver only the final research brief directly to me�
 - **Role I'm targeting:** {$role}
 - **Phase I just completed:** Phase {$phaseNumber} of {$totalPhases} — {$phase['title']}
 - **Concepts learned in THIS phase:** {$conceptList}{$priorPhasesSection}
-
+{$projectSection}
 ## Required Output Structure:
 
 **Top 5 High-Signal Project Areas, Active Attack Vectors & Your #1 Pick:**
@@ -171,7 +175,7 @@ For each of the 5 areas: name it, tie it directly to a trending or unsolved 2025
 
 The #1 Opinionated Pick: Immediately below the list, select ONE direction that maximizes 2026 employer signal for my Phase {$phaseNumber} of {$totalPhases} scope and explain how it integrates multiple phases—without repeating evidence already listed above.
 
-**Key Technologies & Frameworks Companies Are Hiring For Right Now:** List specific tool names, libraries, and frameworks—flagging which align with my existing stack.
+{$continuityOutput}**Key Technologies & Frameworks Companies Are Hiring For Right Now:** List specific tool names, libraries, and frameworks—flagging which align with my existing stack.
 
 **What Makes an AI Security Portfolio Project Stand Out on GitHub in 2026:** Concrete signals hiring managers look for that separate strong solo repos from generic ones.
 
@@ -184,8 +188,82 @@ The #1 Opinionated Pick: Immediately below the list, select ONE direction that m
 - Do not apply a fixed, one-size-fits-all build timeline—scale project complexity to Phase {$phaseNumber} of {$totalPhases}.
 - Do not guess or infer my overall progression stage without using the explicit ratio of Phase {$phaseNumber} to {$totalPhases}.
 - Do not attempt to scrape or query login-walled platforms like LinkedIn or X/Twitter; use open-web equivalents instead.
-- Do not separate Project Areas, Trending Attack Vectors, and the Final Recommendation into repetitive, overlapping sections.
+- Do not separate Project Areas, Trending Attack Vectors, and the Final Recommendation into repetitive, overlapping sections.{$continuityConstraint}
 PROMPT;
+    }
+
+    /**
+     * The learner's running portfolio project, for the research prompt: every earlier phase's project (title + summary),
+     * the newest one marked as the project to extend, and the rules that keep the research on that project.
+     *
+     * @return array{0: string, 1: string, 2: string, 3: string} [context section, logic rule, output section, constraint]
+     */
+    private function projectContinuity(int $phaseNumber, int $totalPhases): array
+    {
+        $projects = PhaseProgress::where('phase_number', '<', $phaseNumber)
+            ->whereNotNull('mega_project_md')
+            ->orderBy('phase_number')
+            ->get()
+            ->filter(fn (PhaseProgress $p) => trim((string) $p->mega_project_md) !== '');
+
+        if ($projects->isEmpty()) {
+            return ['', '', '', ''];
+        }
+
+        $blocks = [];
+        foreach ($projects as $p) {
+            $brief = (string) $p->mega_project_md;
+            $title = preg_match('/^#\s*(?:Mega Portfolio Project:\s*)?(.+)$/mi', $brief, $m) ? trim($m[1]) : "Phase {$p->phase_number} project";
+            $pastPhase = $this->roadmap->getPhase($p->phase_number);
+            $state = match (true) {
+                $p->status === PhaseProgress::COMPLETED => 'completed and passed',
+                $p->project_score !== null => "built, last graded {$p->project_score}/100".($p->status === PhaseProgress::MOVED_ON ? ' (moved on — still open)' : ''),
+                default => 'brief written, not graded yet',
+            };
+            $block = "### Phase {$p->phase_number} — {$title}\n"
+                ."- Phase: ".($pastPhase['title'] ?? '?')."\n- State: {$state}\n- What it is:\n".self::briefSummary($brief);
+
+            $attempts = $this->attemptHistory($p);
+            // the last audit's defect list, minus its heading and the items it marks FIXED or OUT OF SCOPE
+            $items = preg_split('/(?=^\d+\.\s)/m', trim(preg_replace('/^#+\s.*$/m', '', (string) (end($attempts)['defects'] ?? ''))));
+            $open = trim(implode('', array_filter($items, fn ($i) => ! preg_match('/^\d+\.\s+\**(?:FIXED|OUT OF SCOPE)\b/', trim($i)))));
+            if ($open !== '') {
+                $open = mb_strlen($open) > 1200 ? rtrim(mb_substr($open, 0, 1200)).' …' : $open;
+                $block .= "\n- Open problems from its last audit (the next version may fix these along the way):\n".$open;
+            }
+            $blocks[] = trim($block);
+        }
+
+        $latest = $projects->last();
+        $latestTitle = preg_match('/^#\s*(?:Mega Portfolio Project:\s*)?(.+)$/mi', (string) $latest->mega_project_md, $m) ? trim($m[1]) : "the Phase {$latest->phase_number} project";
+
+        $section = "\n## MY PROJECT SO FAR (one growing portfolio project — every phase extends it)\n\n"
+            ."The project to extend now is **{$latestTitle}** (Phase {$latest->phase_number}). Earlier phases' projects, oldest first:\n\n"
+            .implode("\n\n", $blocks)."\n";
+
+        $logic = "\nProject Continuity Rule (highest priority — it overrides any other ranking): I am building ONE portfolio project that grows phase by phase, not a new unrelated project every phase. "
+            ."Every one of the 5 areas, and the #1 pick, must be a way to evolve **{$latestTitle}** — same repository, same problem space and same core idea — by adding what Phase {$phaseNumber} teaches. "
+            ."Use the research to decide WHICH extension of it 2026 employers value most, never to replace it with something else. A direction that cannot be built on top of {$latestTitle} is discarded, however popular.\n";
+
+        $output = "**How Phase {$phaseNumber} Grows {$latestTitle}:** Name the next version (e.g. \"{$latestTitle} v2\"). List what is KEPT from the current version, what Phase {$phaseNumber} concepts ADD to it and where they plug in, and which open problems listed above this version should fix on the way. Keep it scoped to Phase {$phaseNumber} of {$totalPhases}.\n\n";
+
+        $constraint = "\n- Do not recommend a project unrelated to {$latestTitle}; every recommendation must extend it (same repository and problem space), not start over.";
+
+        return [$section, $logic, $output, $constraint];
+    }
+
+    /** The brief's opening section (its executive summary), trimmed for a prompt. */
+    private static function briefSummary(string $brief): string
+    {
+        // the first numbered "## 1." section, else the text right after the title
+        if (preg_match('/^##\s*1\.[^\n]*\n(.*?)(?=^##\s|\z)/ms', $brief, $m)) {
+            $text = $m[1];
+        } else {
+            $text = preg_replace('/^#\s.*\n/', '', $brief, 1);
+        }
+        $text = trim(preg_replace("/\n{3,}/", "\n\n", (string) $text));
+
+        return mb_strlen($text) > 1500 ? rtrim(mb_substr($text, 0, 1500)).' …' : $text;
     }
 
     /**

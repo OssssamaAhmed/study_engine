@@ -1,5 +1,5 @@
 {
-    "version": 67,
+    "version": 68,
     "files": {
         ".agents/AGENTS.md": "819855c41f0d09b59b094509dc14b3cb",
         ".agents/skills/blast-radius/SKILL.md": "e0bd6c95cc1207cb745241a57efd2afa",
@@ -61,7 +61,7 @@
         "app/Services/MissionReference.php": "19b4656523efa84a090717efd106f964",
         "app/Services/NotificationService.php": "d0c767e901ae570670ed9e7d7389c8ad",
         "app/Services/ObsidianExportService.php": "2d2703350b06d678a22796dc8414cdc5",
-        "app/Services/PhaseService.php": "ac2992747a95d28d553ebf6523ad2d70",
+        "app/Services/PhaseService.php": "59e5efb09f43ab24d40c396c03fa30cd",
         "app/Services/RoadmapService.php": "93d0d37943a6f122c9b9fc46b4e03ca9",
         "app/Support/ActivityLog.php": "762660634713b4f9507112cdcb9b1645",
         "app/Support/CodeComments.php": "2828ac70bfe03a6187e2fd7d9ba402dd",
@@ -181,6 +181,7 @@
         "tests/Feature/PhaseCompletionTest.php": "27452c59c2e7e497240747d2c7ec301d",
         "tests/Feature/PhaseLearnerModeTest.php": "8c0e365e31e827ced71c853aa6a0667b",
         "tests/Feature/PhaseMoveOnTest.php": "a7f3b9e455e9c13900d9f7123b389063",
+        "tests/Feature/PhaseResearchPromptTest.php": "ec5665055289523e6479eacb60a1ec33",
         "tests/Feature/ProgressProfileResetTest.php": "25db07f77088419028e1c3b4700193de",
         "tests/Feature/ProjectAuditTest.php": "30379bbd4b01c304fb18c2aad562b804",
         "tests/Feature/ProjectResubmissionTest.php": "a1fad88ff4e62e1169a4142e56a2a786",
