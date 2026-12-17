@@ -170,7 +170,7 @@
                 <form method="POST" action="/phases/{{ $phaseNumber }}/brief" class="space-y-3">
                     @csrf
                     @error('brief_md') <div class="rounded border border-red-300 bg-red-50 px-3 py-2 text-xs text-red-800">{{ $message }}</div> @enderror
-                    <textarea name="brief_md" rows="8"
+                    <textarea name="brief_md" data-paste-markdown rows="8"
                         class="input font-mono text-xs leading-relaxed"
                         placeholder="Paste your project brief here (written with Claude Pro)…">{{ old('brief_md', $progress?->mega_project_md) }}</textarea>
                     <div class="flex justify-end">
@@ -195,7 +195,7 @@
                     <form method="POST" action="/phases/{{ $phaseNumber }}/plan" class="space-y-3">
                         @csrf
                         @error('plan_md') <div class="rounded border border-red-300 bg-red-50 px-3 py-2 text-xs text-red-800">{{ $message }}</div> @enderror
-                        <textarea name="plan_md" rows="8"
+                        <textarea name="plan_md" data-paste-markdown rows="8"
                             class="input font-mono text-xs leading-relaxed"
                             placeholder="Paste your implementation plan here…">{{ old('plan_md', $progress?->implementation_plan_md) }}</textarea>
                         <div class="flex justify-end">
@@ -219,7 +219,7 @@
                     <form method="POST" action="/phases/{{ $phaseNumber }}/criteria" class="space-y-3">
                         @csrf
                         @error('criteria_md') <div class="rounded border border-red-300 bg-red-50 px-3 py-2 text-xs text-red-800">{{ $message }}</div> @enderror
-                        <textarea name="criteria_md" rows="6"
+                        <textarea name="criteria_md" data-paste-markdown rows="6"
                             class="input font-mono text-xs leading-relaxed"
                             placeholder="Paste your passing criteria here…">{{ old('criteria_md', $progress?->passing_criteria_md) }}</textarea>
                         <div class="flex justify-end">
@@ -251,7 +251,7 @@
 
                         <div class="doc-panel" data-panel="brief">
                             <article class="mission text-sm">
-                                {!! Illuminate\Support\Str::markdown($progress->mega_project_md, ['html_input' => 'strip', 'allow_unsafe_links' => false]) !!}
+                                {!! Illuminate\Support\Str::markdown(\App\Support\PastedText::toMarkdown($progress->mega_project_md), ['html_input' => 'strip', 'allow_unsafe_links' => false]) !!}
                             </article>
                             @include('phases.partials.export-buttons', ['phase' => $phaseNumber, 'document' => 'brief'])
                         </div>
@@ -259,7 +259,7 @@
                         @if ($progress->implementation_plan_md)
                             <div class="doc-panel hidden" data-panel="plan">
                                 <article class="mission text-sm">
-                                    {!! Illuminate\Support\Str::markdown($progress->implementation_plan_md, ['html_input' => 'strip', 'allow_unsafe_links' => false]) !!}
+                                    {!! Illuminate\Support\Str::markdown(\App\Support\PastedText::toMarkdown($progress->implementation_plan_md), ['html_input' => 'strip', 'allow_unsafe_links' => false]) !!}
                                 </article>
                                 @include('phases.partials.cut-off-warning', ['md' => $progress->implementation_plan_md])
                                 @include('phases.partials.export-buttons', ['phase' => $phaseNumber, 'document' => 'plan'])
@@ -269,7 +269,7 @@
                         @if ($progress->passing_criteria_md)
                             <div class="doc-panel hidden" data-panel="criteria">
                                 <article class="mission text-sm">
-                                    {!! Illuminate\Support\Str::markdown($progress->passing_criteria_md, ['html_input' => 'strip', 'allow_unsafe_links' => false]) !!}
+                                    {!! Illuminate\Support\Str::markdown(\App\Support\PastedText::toMarkdown($progress->passing_criteria_md), ['html_input' => 'strip', 'allow_unsafe_links' => false]) !!}
                                 </article>
                             </div>
                         @endif
@@ -675,4 +675,5 @@
         @enderror
     })();
     </script>
+    @include('phases.partials.paste-as-markdown')
 @endsection

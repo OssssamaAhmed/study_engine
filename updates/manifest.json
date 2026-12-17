@@ -1,5 +1,5 @@
 {
-    "version": 68,
+    "version": 69,
     "files": {
         ".agents/AGENTS.md": "819855c41f0d09b59b094509dc14b3cb",
         ".agents/skills/blast-radius/SKILL.md": "e0bd6c95cc1207cb745241a57efd2afa",
@@ -28,7 +28,7 @@
         "app/Http/Controllers/HistoryController.php": "3dd3e94ade485b4e630bc78064df1a9b",
         "app/Http/Controllers/IngestController.php": "9e1982d10a1a65b87aaf5ac261629a8e",
         "app/Http/Controllers/NotificationController.php": "dbce5af1147ec1f862576fb13838b270",
-        "app/Http/Controllers/PhaseController.php": "8affc4a3dfeb6d86dfb80faf1fd05a66",
+        "app/Http/Controllers/PhaseController.php": "56d59cb38eb462c4a528b176fd326e1e",
         "app/Http/Controllers/SideQuestController.php": "982f58fb18d45e346e0e0b223db3a80f",
         "app/Http/Middleware/RecordActivity.php": "dac802aae5f1c5c2d28ad7c501f17b14",
         "app/Models/Attempt.php": "9894ed9ca93add82894dba57535b0f52",
@@ -67,6 +67,7 @@
         "app/Support/CodeComments.php": "2828ac70bfe03a6187e2fd7d9ba402dd",
         "app/Support/LearnerInstructions.php": "c8f3427897e3603ca114841eff2e3796",
         "app/Support/LearnerName.php": "97e99e0a6ccb886d227147dc1b780f15",
+        "app/Support/PastedText.php": "87d9a86e0fde09a72d54b141bf884d6d",
         "app/Support/StudyMode.php": "2ba9898f99736b6d13311c6f860bb6ac",
         "artisan": "e66bb13691f6184c762c196427d8e685",
         "bootstrap/app.php": "b7e1a34e4d6b3c60b638ced8aae7864d",
@@ -152,7 +153,8 @@
         "resources/views/phases/index.blade.php": "acc1a1b6854f329d578439f7663fa03f",
         "resources/views/phases/partials/cut-off-warning.blade.php": "42ef596fb97d654185c5f524cee3213b",
         "resources/views/phases/partials/export-buttons.blade.php": "e3500ed083bca588bc4d85ab013ba9d0",
-        "resources/views/phases/show.blade.php": "5d4cc46f5307f4aef97c80c3261fbbf3",
+        "resources/views/phases/partials/paste-as-markdown.blade.php": "ddcb37d3759d1b8e73ae3bb4ad9304e2",
+        "resources/views/phases/show.blade.php": "8fecbc80261276276f43a8c253dbfc60",
         "resources/views/settings.blade.php": "816c5bc7fcd7a00413d93c29f21ac2f1",
         "resources/views/side_quest/index.blade.php": "82a7fca955522242d5d3c7692036d28b",
         "resources/views/welcome.blade.php": "1a03818ea91deb4f3989c6c994e5867c",
@@ -192,6 +194,7 @@
         "tests/Unit/ChunkerTest.php": "20436aa80efc7d20990fd59faa7ad512",
         "tests/Unit/ExampleTest.php": "3f679e9508c834f0ad95943455fcd836",
         "tests/Unit/JsonParseTest.php": "cc55c4f4ca3ce8d6076a839ea6b376da",
+        "tests/Unit/PastedTextTest.php": "765f275f49e01e876e00820ca46e5727",
         "vite.config.js": "8ef22d264079dab94f6d36526b0cb1bc"
     }
 }

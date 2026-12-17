@@ -214,7 +214,7 @@ class PhaseController extends Controller
             $label = "Attempt-{$attempt[1]}-Plan";
         } else {
             ['column' => $column, 'label' => $label] = self::EXPORTABLE_DOCUMENTS[$document];
-            $content = $progress?->{$column};
+            $content = $progress?->{$column} ? \App\Support\PastedText::toMarkdown($progress->{$column}) : null;   // pasted plain text keeps its lines
         }
         if (! $content) {
             abort(404, 'This document has not been generated yet.');
